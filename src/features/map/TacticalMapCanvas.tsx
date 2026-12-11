@@ -2,6 +2,7 @@ import React, { useMemo, useState } from "react";
 import {
   Image,
   LayoutChangeEvent,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -20,7 +21,7 @@ import Svg, {
   Stop,
   Text as SvgText,
 } from "react-native-svg";
-import { Crosshair, Minus, Plus, LocateFixed } from "lucide-react-native";
+import { Crosshair, LocateFixed, Minus, Plus } from "lucide-react-native";
 import type { Feature, MultiPolygon, Polygon } from "geojson";
 import { getCapsuleDistanceMeters } from "@/features/capsules/capsuleEngine";
 import { requestForegroundGpsLocation } from "@/features/telemetry/healthSensorsBridge";
@@ -83,7 +84,12 @@ export const TacticalMapCanvas: React.FC = () => {
 
   const onLayout = (e: LayoutChangeEvent) => {
     const { width, height } = e.nativeEvent.layout;
-    if (width > 0 && height > 0) {
+    if (
+      width > 0 &&
+      height > 0 &&
+      (Math.abs(width - viewport.width) > 2 ||
+        Math.abs(height - viewport.height) > 2)
+    ) {
       setViewport({ width, height });
     }
   };
@@ -112,7 +118,7 @@ export const TacticalMapCanvas: React.FC = () => {
 
   const mPerPx = metersPerPixelAtLat(playerPosition[1], zoom);
 
-  // Compute dark Carto basemap tiles covering the current screen
+  // Watermark-free OpenStreetMap tiles inverted into Cyber-Cartography Dark Mode
   const visibleTiles = useMemo(() => {
     const minTileX = Math.floor((centerWorld.x - viewport.width / 2) / TILE_SIZE);
     const maxTileX = Math.floor((centerWorld.x + viewport.width / 2) / TILE_SIZE);
@@ -127,7 +133,7 @@ export const TacticalMapCanvas: React.FC = () => {
         const wrappedX = ((tx % maxIdx) + maxIdx) % maxIdx;
         tiles.push({
           key: `${zoom}-${wrappedX}-${ty}`,
-          url: `https://a.basemaps.cartocdn.com/dark_all/${zoom}/${wrappedX}/${ty}.png`,
+          url: `https://tile.openstreetmap.org/${zoom}/${wrappedX}/${ty}.png`,
           left: tx * TILE_SIZE - centerWorld.x + viewport.width / 2,
           top: ty * TILE_SIZE - centerWorld.y + viewport.height / 2,
         });
@@ -147,7 +153,6 @@ export const TacticalMapCanvas: React.FC = () => {
       return;
     }
 
-    // Check if user tapped directly on a Geo-Capsule marker
     for (const cap of capsules) {
       if (cap.isUnlocked) continue;
       const p = project(cap.coordinate);
@@ -158,7 +163,6 @@ export const TacticalMapCanvas: React.FC = () => {
       }
     }
 
-    // Otherwise step toward tapped tactical point!
     movePlayerTo(tappedCoord, true);
   };
 
@@ -172,10 +176,21 @@ export const TacticalMapCanvas: React.FC = () => {
 
   const playerScreen = project(playerPosition);
 
+  const webDarkFilterStyle =
+    Platform.OS === "web"
+      ? ({
+          filter:
+            "invert(1) hue-rotate(185deg) brightness(0.62) contrast(1.25) saturate(0.75)",
+        } as any)
+      : undefined;
+
   return (
     <View style={styles.container} onLayout={onLayout}>
-      {/* Layer 1: Real-World Dark Cartography Tile Backdrop */}
-      <View style={StyleSheet.absoluteFill} pointerEvents="none">
+      {/* Layer 1: Real-World Dark Cyber-Cartography Street Backdrop */}
+      <View
+        style={[StyleSheet.absoluteFill, webDarkFilterStyle]}
+        pointerEvents="none"
+      >
         {visibleTiles.map((tile) => (
           <Image
             key={tile.key}
@@ -186,20 +201,19 @@ export const TacticalMapCanvas: React.FC = () => {
               top: tile.top,
               width: TILE_SIZE,
               height: TILE_SIZE,
-              opacity: 0.72,
+              opacity: Platform.OS === "web" ? 0.78 : 0.22,
             }}
           />
         ))}
       </View>
 
-      {/* Layer 2: Cyber-Cartography Tactical SVG Vector & 2.5D Engine */}
+      {/* Dark Navy Tactical Atmosphere Tint */}
+      <View style={styles.tintOverlay} pointerEvents="none" />
+
+      {/* Layer 2: Tactical GeoJSON Polygons, 2.5D Structures, Trails & POIs */}
       <Pressable style={StyleSheet.absoluteFill} onPress={handleMapTap}>
         <Svg width={viewport.width} height={viewport.height}>
           <Defs>
-            <LinearGradient id="playerTurfGrad" x1="0" y1="0" x2="1" y2="1">
-              <Stop offset="0%" stopColor="#00F0FF" stopOpacity="0.34" />
-              <Stop offset="100%" stopColor="#10B981" stopOpacity="0.16" />
-            </LinearGradient>
             <LinearGradient id="rivalTurfGrad" x1="0" y1="0" x2="1" y2="1">
               <Stop offset="0%" stopColor="#F43F5E" stopOpacity="0.34" />
               <Stop offset="100%" stopColor="#9F1239" stopOpacity="0.15" />
@@ -218,7 +232,7 @@ export const TacticalMapCanvas: React.FC = () => {
                   x2={x}
                   y2={viewport.height}
                   stroke="#00F0FF"
-                  strokeOpacity={0.05}
+                  strokeOpacity={0.055}
                   strokeWidth={1}
                 />
                 <Line
@@ -227,7 +241,7 @@ export const TacticalMapCanvas: React.FC = () => {
                   x2={viewport.width}
                   y2={y}
                   stroke="#00F0FF"
-                  strokeOpacity={0.05}
+                  strokeOpacity={0.055}
                   strokeWidth={1}
                 />
               </G>
@@ -244,7 +258,7 @@ export const TacticalMapCanvas: React.FC = () => {
                   return `${p.x.toFixed(1)},${p.y.toFixed(1)}`;
                 })
                 .join(" ");
-              const centroid = project(ring[0]);
+              const labelAnchor = project(ring[Math.min(2, ring.length - 1)]);
 
               return (
                 <G key={`${zone.id}-${rIdx}`}>
@@ -252,7 +266,7 @@ export const TacticalMapCanvas: React.FC = () => {
                     points={pts}
                     fill={
                       zone.isPlayerOwned
-                        ? zone.color + "38"
+                        ? zone.color + "36"
                         : "url(#rivalTurfGrad)"
                     }
                     stroke={zone.color}
@@ -263,11 +277,12 @@ export const TacticalMapCanvas: React.FC = () => {
                   />
                   {rIdx === 0 && (
                     <SvgText
-                      x={centroid.x + 12}
-                      y={centroid.y + 18}
+                      x={labelAnchor.x}
+                      y={labelAnchor.y + 16}
                       fill={zone.color}
                       fontSize="10"
                       fontWeight="bold"
+                      textAnchor="middle"
                     >
                       {`${zone.ownerCallsign} • ${(zone.areaSqm / 1000).toFixed(1)}k m²`}
                     </SvgText>
@@ -295,7 +310,7 @@ export const TacticalMapCanvas: React.FC = () => {
                   cy={p.y}
                   r={rPx}
                   fill={strokeColor}
-                  fillOpacity={0.09}
+                  fillOpacity={0.1}
                   stroke={strokeColor}
                   strokeWidth={1.6}
                   strokeDasharray="6,4"
@@ -319,7 +334,7 @@ export const TacticalMapCanvas: React.FC = () => {
           {capsules.map((cap) => {
             if (cap.isUnlocked) return null;
             const p = project(cap.coordinate);
-            const radius30Px = Math.max(16, cap.unlockRadiusMeters / mPerPx);
+            const radius30Px = Math.max(15, cap.unlockRadiusMeters / mPerPx);
             const distM = getCapsuleDistanceMeters(playerPosition, cap);
             const inRange = distM <= cap.unlockRadiusMeters;
             const ringColor =
@@ -327,7 +342,7 @@ export const TacticalMapCanvas: React.FC = () => {
                 ? "#F59E0B"
                 : inRange
                   ? "#10B981"
-                  : "#8B5CF6";
+                  : "#A855F7";
 
             return (
               <G key={cap.id}>
@@ -336,9 +351,9 @@ export const TacticalMapCanvas: React.FC = () => {
                   cy={p.y}
                   r={radius30Px}
                   fill={ringColor}
-                  fillOpacity={inRange ? 0.24 : 0.11}
+                  fillOpacity={inRange ? 0.25 : 0.12}
                   stroke={ringColor}
-                  strokeWidth={inRange ? 2.2 : 1.3}
+                  strokeWidth={inRange ? 2.2 : 1.4}
                   strokeDasharray={inRange ? undefined : "4,4"}
                 />
                 <Rect
@@ -430,17 +445,16 @@ export const TacticalMapCanvas: React.FC = () => {
                 stroke="#00F0FF"
                 strokeWidth={4}
               />
-              {/* Start anchor ring showing 28m loop-close snap target */}
               {(() => {
                 const anchor = project(playerTrail[0]);
-                const snapPx = Math.max(12, 28 / mPerPx);
+                const snapPx = Math.max(12, 30 / mPerPx);
                 return (
                   <Circle
                     cx={anchor.x}
                     cy={anchor.y}
                     r={snapPx}
                     fill="#00F0FF"
-                    fillOpacity={0.12}
+                    fillOpacity={0.14}
                     stroke="#00F0FF"
                     strokeWidth={1.5}
                     strokeDasharray="3,3"
@@ -455,7 +469,6 @@ export const TacticalMapCanvas: React.FC = () => {
             const p = project(st.coordinate);
             const color = st.isPlayerOwned ? "#00F0FF" : "#F43F5E";
             const size = st.kind === "HQ" ? 14 : 10;
-            // Stylized 2.5D isometric prism roof + base shadow
             const isoTop = `${p.x},${p.y - size} ${p.x + size},${p.y - size * 0.35} ${p.x},${p.y + size * 0.3} ${p.x - size},${p.y - size * 0.35}`;
             const isoSide = `${p.x - size},${p.y - size * 0.35} ${p.x},${p.y + size * 0.3} ${p.x},${p.y + size} ${p.x - size},${p.y + size * 0.35}`;
             const isoRight = `${p.x + size},${p.y - size * 0.35} ${p.x},${p.y + size * 0.3} ${p.x},${p.y + size} ${p.x + size},${p.y + size * 0.35}`;
@@ -516,7 +529,6 @@ export const TacticalMapCanvas: React.FC = () => {
                   stroke="#FFF"
                   strokeWidth={1.2}
                 />
-                {/* Boss Shared HP Bar */}
                 <Rect
                   x={p.x - 32}
                   y={p.y - 34}
@@ -585,7 +597,7 @@ export const TacticalMapCanvas: React.FC = () => {
               cy={playerScreen.y}
               r={18}
               fill="#00F0FF"
-              fillOpacity={0.18}
+              fillOpacity={0.2}
             />
             <Circle
               cx={playerScreen.x}
@@ -624,7 +636,6 @@ export const TacticalMapCanvas: React.FC = () => {
         </Pressable>
       </View>
 
-      {/* Active Build Placement Indicator Pill */}
       {selectedBuildKind && (
         <View style={styles.buildModePill}>
           <Text style={styles.buildModeText}>
@@ -640,6 +651,10 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: "#060913",
+  },
+  tintOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: "rgba(6, 10, 24, 0.35)",
   },
   mapControls: {
     position: "absolute",

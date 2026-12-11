@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import {
+  Platform,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -151,7 +151,12 @@ export const TacticalHud: React.FC = () => {
             </Pressable>
           </View>
 
-          <ScrollView style={{ maxHeight: 275 }}>
+          <View
+            style={[
+              styles.modalBody,
+              Platform.OS === "web" ? ({ overflowY: "auto" } as any) : null,
+            ]}
+          >
             {/* TAB 1: MAP-NATIVE 2.5D BASE BUILDING */}
             {activeTab === "BUILD" && (
               <View style={{ gap: 8 }}>
@@ -427,7 +432,7 @@ export const TacticalHud: React.FC = () => {
                 </View>
               </View>
             )}
-          </ScrollView>
+          </View>
         </View>
       )}
 
@@ -610,6 +615,9 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "center",
     marginBottom: 10,
+  },
+  modalBody: {
+    maxHeight: 280,
   },
   modalTitle: {
     color: "#00F0FF",

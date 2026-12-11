@@ -2,9 +2,6 @@ import * as turf from "@turf/turf";
 import type { Feature, MultiPolygon, Polygon } from "geojson";
 import type { LngLat } from "@/types/game";
 
-/**
- * Builds a clean rectangular or radial starter territory polygon around a coordinate.
- */
 export function createStarterHexPolygon(
   center: LngLat,
   radiusMeters = 85
@@ -15,16 +12,10 @@ export function createStarterHexPolygon(
   });
 }
 
-/**
- * Calculates distance in meters between two WGS84 [lng, lat] points.
- */
 export function distanceMetersBetween(a: LngLat, b: LngLat): number {
   return turf.distance(turf.point(a), turf.point(b), { units: "meters" });
 }
 
-/**
- * Checks if a coordinate lies inside a claimed territory polygon.
- */
 export function isPointInsideTerritory(
   coord: LngLat,
   territory: Feature<Polygon | MultiPolygon>
@@ -36,54 +27,69 @@ export function isPointInsideTerritory(
   }
 }
 
+function buildCleanClosedRing(points: LngLat[]): LngLat[] | null {
+  const deduped: LngLat[] = [];
+  for (const pt of points) {
+    if (
+      deduped.length === 0 ||
+      distanceMetersBetween(deduped[deduped.length - 1], pt) > 0.8
+    ) {
+      deduped.push(pt);
+    }
+  }
+  if (deduped.length < 3) return null;
+
+  const first = deduped[0];
+  const last = deduped[deduped.length - 1];
+  if (distanceMetersBetween(first, last) <= 0.8) {
+    deduped[deduped.length - 1] = [first[0], first[1]];
+  } else {
+    deduped.push([first[0], first[1]]);
+  }
+
+  return deduped.length >= 4 ? deduped : null;
+}
+
 export interface LoopDetectionResult {
   closed: boolean;
   polygon?: Feature<Polygon | MultiPolygon>;
   areaSqm?: number;
 }
 
-/**
- * Paper.io Loop Closing Engine powered by @turf/turf:
- * Closes a loop when:
- *  A) The trail has >= 4 vertices and the latest vertex comes within `snapMeters` (28m)
- *     of an earlier vertex (at least 3 steps back), OR
- *  B) The latest segment self-intersects an earlier non-adjacent trail segment, OR
- *  C) The player exited their home territory and just re-entered it!
- */
 export function detectAndCloseTrailLoop(
   trail: LngLat[],
   existingPlayerTerritory?: Feature<Polygon | MultiPolygon> | null,
-  snapMeters = 28
+  snapMeters = 30
 ): LoopDetectionResult {
   if (trail.length < 4) {
     return { closed: false };
   }
 
   const latest = trail[trail.length - 1];
-  let loopRing: LngLat[] | null = null;
+  let candidatePoints: LngLat[] | null = null;
 
   // Case A: Proximity snap to an earlier trail vertex
   for (let i = 0; i <= trail.length - 4; i++) {
     const dist = distanceMetersBetween(latest, trail[i]);
     if (dist <= snapMeters) {
-      loopRing = [...trail.slice(i), trail[i]];
+      candidatePoints = trail.slice(i, trail.length - 1);
       break;
     }
   }
 
-  // Case B: Segment self-intersection check
-  if (!loopRing && trail.length >= 5) {
+  // Case B: Segment self-intersection
+  if (!candidatePoints && trail.length >= 5) {
     const lastSeg = turf.lineString([trail[trail.length - 2], latest]);
     const earlyLine = turf.lineString(trail.slice(0, trail.length - 2));
     const hits = turf.lineIntersect(lastSeg, earlyLine);
     if (hits.features.length > 0) {
       const hitCoord = hits.features[0].geometry.coordinates as LngLat;
-      loopRing = [hitCoord, ...trail.slice(1, trail.length - 1), hitCoord];
+      candidatePoints = [hitCoord, ...trail.slice(1, trail.length - 1)];
     }
   }
 
   // Case C: Exited home turf and re-entered home turf
-  if (!loopRing && existingPlayerTerritory) {
+  if (!candidatePoints && existingPlayerTerritory) {
     const startedInside = isPointInsideTerritory(trail[0], existingPlayerTerritory);
     const endedInside = isPointInsideTerritory(latest, existingPlayerTerritory);
     const wentOutside = trail
@@ -91,30 +97,38 @@ export function detectAndCloseTrailLoop(
       .some((pt) => !isPointInsideTerritory(pt, existingPlayerTerritory));
 
     if (startedInside && wentOutside && endedInside) {
-      loopRing = [...trail, trail[0]];
+      candidatePoints = [...trail];
     }
   }
 
-  if (!loopRing || loopRing.length < 4) {
+  if (!candidatePoints) {
+    return { closed: false };
+  }
+
+  const closedRing = buildCleanClosedRing(candidatePoints);
+  if (!closedRing) {
     return { closed: false };
   }
 
   try {
-    const rawPoly = turf.polygon([loopRing]);
-    const unkinked = turf.unkinkPolygon(rawPoly);
-    if (unkinked.features.length === 0) {
-      return { closed: false };
+    const rawPoly = turf.polygon([closedRing]);
+    let merged: Feature<Polygon | MultiPolygon> = rawPoly;
+
+    // Safely resolve self-kinks if any exist
+    const kinks = turf.kinks(rawPoly);
+    if (kinks.features.length > 0) {
+      const unkinked = turf.unkinkPolygon(rawPoly);
+      if (unkinked.features.length > 0) {
+        merged = unkinked.features[0];
+        for (let i = 1; i < unkinked.features.length; i++) {
+          const u = turf.union(
+            turf.featureCollection([merged, unkinked.features[i]])
+          );
+          if (u) merged = u;
+        }
+      }
     }
 
-    let merged: Feature<Polygon | MultiPolygon> = unkinked.features[0];
-    for (let i = 1; i < unkinked.features.length; i++) {
-      const u = turf.union(
-        turf.featureCollection([merged, unkinked.features[i]])
-      );
-      if (u) merged = u;
-    }
-
-    // Merge with existing player territory if overlapping or adjacent
     if (existingPlayerTerritory) {
       const unioned = turf.union(
         turf.featureCollection([existingPlayerTerritory, merged])
@@ -139,9 +153,6 @@ export function detectAndCloseTrailLoop(
   }
 }
 
-/**
- * Checks whether a newly walked segment [prev, next] cuts an unshielded rival trail.
- */
 export function doesSegmentCutRivalTrail(
   prev: LngLat,
   next: LngLat,
@@ -153,17 +164,12 @@ export function doesSegmentCutRivalTrail(
     const rivalLine = turf.lineString(rivalTrail);
     const intersections = turf.lineIntersect(playerSeg, rivalLine);
     if (intersections.features.length > 0) return true;
-
-    // Also allow 14m close-quarters trail cut on GPS coordinates
-    return rivalTrail.some((pt) => distanceMetersBetween(next, pt) <= 14);
+    return rivalTrail.some((pt) => distanceMetersBetween(next, pt) <= 16);
   } catch {
     return false;
   }
 }
 
-/**
- * Subtracts newly captured player polygon from an unshielded rival polygon (Turf Steal!).
- */
 export function subtractStolenTurf(
   rivalFeature: Feature<Polygon | MultiPolygon>,
   claimedFeature: Feature<Polygon | MultiPolygon>
